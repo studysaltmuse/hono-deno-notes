@@ -406,6 +406,38 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "同一オリジンなら相対パスで書ける（環境ごとに URL を書き換えなくてよい）。別オリジンにする場合だけ CORS ミドルウェア（hono/cors）を足す。",
     "desc": "サーバー連携のフロント側は「読み込み中／成功／失敗／空」の4状態を必ず用意する。fetch は HTTP エラーでは例外にならない（res.ok を見る）のが最大の落とし穴。"
+   },
+   {
+    "title": "CORS: 別オリジンのフロントから API を呼ぶ",
+    "tags": [
+     "hono",
+     "cors",
+     "middleware",
+     "frontend"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { cors } from \"hono/cors\";\n\napp.use(\"/api/*\", cors({\n  origin: [\"https://studysaltmuse.github.io\"],\n  allowMethods: [\"GET\", \"POST\"],\n  allowHeaders: [\"Content-Type\"],\n  maxAge: 600,\n}));\napp.get(\"/api/scores\", (c) => c.json([]));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "cors() 無指定は全オリジン許可（*）。Cookie や Authorization を送る credentials: true のときは * が使えず、具体的なオリジンの明示が必須。認証ミドルウェアより前に置く（プリフライトに認証情報は付かない）。",
+    "desc": "フロント（GitHub Pages 等）と API（Deno Deploy 等）が別オリジンだと、ブラウザが応答の読み取りを止める。hono/cors の cors() をルートより前に app.use すると、プリフライト（OPTIONS）への応答も含めて面倒を見てくれる。origin は許可するフロントのオリジンを明示するのが基本。"
+   },
+   {
+    "title": "WebSocket: upgradeWebSocket でリアルタイム連携",
+    "tags": [
+     "hono",
+     "deno",
+     "websocket",
+     "realtime"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { upgradeWebSocket } from \"hono/deno\";\n\nconst clients = new Set<{ send: (s: string) => void }>();\napp.get(\"/ws\", upgradeWebSocket(() => ({\n  onOpen: (_e, ws) => clients.add(ws),\n  onMessage: (e, ws) => {\n    if (typeof e.data !== \"string\") return;\n    for (const c of clients) if (c !== ws) c.send(e.data);\n  },\n  onClose: (_e, ws) => clients.delete(ws),\n})));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "ヘッダを書き換えるミドルウェア（CORS 等）を同じルートに重ねると「immutable headers」エラーになることがある。接続集合はプロセス内メモリなので、複数インスタンス構成では共有できない（その場合は KV や外部 pub/sub が要る）。",
+    "desc": "チャットや共同編集のような双方向・即時連携は WebSocket。Deno では hono/deno の upgradeWebSocket をルートに置き、onOpen / onMessage / onClose / onError で受ける。フロントは通常の WebSocket で ws://（本番は wss://）に繋ぐ。"
    }
   ]
  },
@@ -427,6 +459,27 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "ローカル実行には --unstable-kv が必要な場合がある（バージョンによる）。件数が増えたら limit とカーソルでページングする。",
     "desc": "ランキングや共有データ程度なら Deno KV（組み込みのキーバリュー）が手軽。キーに配列を使うと prefix で一覧取得できる。ローカルではファイル、Deno Deploy ではそのまま永続化される。"
+   }
+  ]
+ },
+ {
+  "name": "運用",
+  "items": [
+   {
+    "title": "Deno.cron: 定期実行をコードに書く",
+    "tags": [
+     "deno",
+     "cron",
+     "schedule",
+     "deploy"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "Deno.cron(\"daily-cleanup\", \"0 15 * * *\", async () => {\n  // 15:00 UTC = 翌0:00 JST。古いセッションを掃除する等\n  const kv = await Deno.openKv();\n  for await (const e of kv.list({ prefix: [\"sessions\"] })) {\n    if (isExpired(e.value)) await kv.delete(e.key);\n  }\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "スケジュールは UTC 基準（日本時間の0時は 15:00 UTC）。ローカル実行には --unstable-cron が必要な場合がある。同じジョブは重なって実行されないので、長引く処理でも二重起動は心配しなくてよい。",
+    "desc": "「毎日0時に集計」「15分ごとに掃除」のような定期実行は Deno.cron() でコード内に宣言できる。名前・スケジュール・ハンドラの3つを渡し、モジュールのトップレベル（Deno.serve より前）に置く。Deno Deploy ではデプロイ時に自動で検出・実行される。"
    }
   ]
  }
