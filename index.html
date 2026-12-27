@@ -369,6 +369,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "フロントは error 文字列をそのままトーストに出せる形にしておくと、連携コードが単純になる。内部エラーの詳細はクライアントに返さない。",
     "desc": "フロント連携で一番効くのは「エラー形式を1つに決める」こと。c.req.json() は壊れた JSON で例外を投げるので try で受け、型を検証してから使う（localStorage の型検証と同じ考え方）。"
+   },
+   {
+    "title": "管理用APIを bearerAuth で閉じる",
+    "tags": [
+     "hono",
+     "bearer-auth",
+     "middleware",
+     "security"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { bearerAuth } from \"hono/bearer-auth\";\n\nconst adminToken = Deno.env.get(\"ADMIN_TOKEN\");\nif (!adminToken) throw new Error(\"ADMIN_TOKEN が未設定です\");\n\napp.post(\"/api/rate\", handleRate);            // 公開側（入力検証と回数制限で守る）\napp.use(\"/api/admin/*\", bearerAuth({ token: adminToken }));\napp.get(\"/api/admin/summary\", handleSummary); // 管理側だけトークン必須",
+    "preview": "",
+    "preview_height": 180,
+    "note": "トークンに使える文字は英数字と `._~+/-` と末尾の `=`（それ以外は400）。ブラウザ側JSに埋めたトークンは誰でも読めるので、公開ページから呼ぶAPIの守りにはならない。CORSを使う場合はプリフライトを通すため cors を認証より前に置く。",
+    "desc": "公開API（評価の受け付け等）と管理用API（集計の読み取り等）を分けるとき、管理側だけ `hono/bearer-auth` で閉じる。クライアントは `Authorization: Bearer <token>` を付け、トークンはコードに書かず環境変数から読む。未設定のまま全許可にならないよう、起動時に無い場合は落とす（fail closed）。"
    }
   ]
  },
@@ -438,6 +454,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "ヘッダを書き換えるミドルウェア（CORS 等）を同じルートに重ねると「immutable headers」エラーになることがある。接続集合はプロセス内メモリなので、複数インスタンス構成では共有できない（その場合は KV や外部 pub/sub が要る）。",
     "desc": "チャットや共同編集のような双方向・即時連携は WebSocket。Deno では hono/deno の upgradeWebSocket をルートに置き、onOpen / onMessage / onClose / onError で受ける。フロントは通常の WebSocket で ws://（本番は wss://）に繋ぐ。"
+   },
+   {
+    "title": "SSE: streamSSE でサーバーから一方向に流す",
+    "tags": [
+     "hono",
+     "streaming",
+     "sse",
+     "frontend"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { streamSSE } from \"hono/streaming\";\n\napp.get(\"/api/events\", (c) =>\n  streamSSE(c, async (stream) => {\n    let id = 0;\n    while (!stream.aborted) {           // 切断されたらループを止める\n      await stream.writeSSE({\n        event: \"tick\",\n        data: JSON.stringify({ at: new Date().toISOString() }),\n        id: String(id++),\n      });\n      await stream.sleep(15000);        // ハートビート兼用（プロキシの切断回避）\n    }\n  }));\n// フロント: const es = new EventSource(\"/api/events\");\n// es.addEventListener(\"tick\", (e) => render(JSON.parse(e.data)));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "data は文字列なのでオブジェクトは JSON.stringify する。コールバック内の例外は app.onError に届かないので、streamSSE の第3引数にエラーハンドラを渡すか自分で try する。クライアントから送る必要が出たら WebSocket に切り替える。",
+    "desc": "「更新があったら画面に知らせる」だけなら WebSocket より Server-Sent Events が軽い。`hono/streaming` の streamSSE が text/event-stream のヘッダを付け、フロントは標準の EventSource で受ける（切断時は自動で再接続する）。"
    }
   ]
  },
@@ -480,6 +512,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "スケジュールは UTC 基準（日本時間の0時は 15:00 UTC）。ローカル実行には --unstable-cron が必要な場合がある。同じジョブは重なって実行されないので、長引く処理でも二重起動は心配しなくてよい。",
     "desc": "「毎日0時に集計」「15分ごとに掃除」のような定期実行は Deno.cron() でコード内に宣言できる。名前・スケジュール・ハンドラの3つを渡し、モジュールのトップレベル（Deno.serve より前）に置く。Deno Deploy ではデプロイ時に自動で検出・実行される。"
+   },
+   {
+    "title": "app.request でサーバーを立てずにテストする",
+    "tags": [
+     "hono",
+     "deno",
+     "testing",
+     "app-request"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "// main_test.ts（app は Deno.serve せず export しておく）\nimport { assertEquals } from \"jsr:@std/assert\";\nimport { app } from \"./main.ts\";\n\nDeno.test(\"壊れたJSONは400で error 形式\", async () => {\n  const res = await app.request(\"/api/scores\", {\n    method: \"POST\",\n    headers: { \"Content-Type\": \"application/json\" },\n    body: \"{壊れている\",\n  });\n  assertEquals(res.status, 400);\n  assertEquals(typeof (await res.json()).error, \"string\");\n});\n\nDeno.test(\"管理APIはトークンなしで401\", async () => {\n  const res = await app.request(\"/api/admin/summary\");\n  assertEquals(res.status, 401);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "main.ts のトップレベルで Deno.serve するとテストでもサーバーが立ってしまう。app の組み立てと起動を分け、テストからは app だけ import する。c.env のモックは app.request の第3引数で渡せる。",
+    "desc": "Hono の app は fetch 関数そのものなので、ポートを開かずに `app.request()` でリクエストを流して Response を検証できる。Deno なら標準の Deno.test と組み合わせ、入力検証・認証・エラー形式の回帰を自動化する。"
    }
   ]
  }
