@@ -385,6 +385,38 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "トークンに使える文字は英数字と `._~+/-` と末尾の `=`（それ以外は400）。ブラウザ側JSに埋めたトークンは誰でも読めるので、公開ページから呼ぶAPIの守りにはならない。CORSを使う場合はプリフライトを通すため cors を認証より前に置く。",
     "desc": "公開API（評価の受け付け等）と管理用API（集計の読み取り等）を分けるとき、管理側だけ `hono/bearer-auth` で閉じる。クライアントは `Authorization: Bearer <token>` を付け、トークンはコードに書かず環境変数から読む。未設定のまま全許可にならないよう、起動時に無い場合は落とす（fail closed）。"
+   },
+   {
+    "title": "公開POSTは bodyLimit で先に閉じる",
+    "tags": [
+     "hono",
+     "body-limit",
+     "middleware",
+     "security"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { bodyLimit } from \"hono/body-limit\";\n\napp.post(\"/api/rate\",\n  bodyLimit({\n    maxSize: 4 * 1024, // 評価1件なら4KBで十分\n    onError: (c) => c.json({ error: \"本文が大きすぎます\" }, 413),\n  }),\n  handleRate);",
+    "preview": "",
+    "preview_height": 180,
+    "note": "maxSize は必須（省略すると制限にならない）で単位は文字数でなくバイト。日本語は1文字3バイト前後なので、実ペイロードから余裕を持って決める。検証ミドルウェアより前に置く（検証は本文を読むため）。",
+    "desc": "認証なしで受ける公開POST（評価・スコア送信等）は、入力検証の前に本文の大きさで門前払いする。`hono/body-limit` の bodyLimit は Content-Length があれば先に判定し、無ければストリームを読みながら数えて、maxSize（バイト）を超えたらハンドラを呼ばずに止める。onError で他のAPIと同じ error 形式に揃える。"
+   },
+   {
+    "title": "getConnInfo でIP別の回数制限を付ける",
+    "tags": [
+     "hono",
+     "deno",
+     "getConnInfo",
+     "rate-limit"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { getConnInfo } from \"@hono/deno\"; // Hono 4系は \"hono/deno\"\n\nconst hits = new Map(); // ip -> { windowStart, count }\nfunction rateLimit(c, limit = 30) {\n  let ip = \"unknown\";\n  try { ip = getConnInfo(c).remote.address ?? ip; } catch { /* テスト等 */ }\n  const now = Date.now();\n  const cur = hits.get(ip);\n  if (!cur || now - cur.windowStart >= 60000) {\n    hits.set(ip, { windowStart: now, count: 1 });\n    return null;\n  }\n  if (++cur.count > limit) {\n    return c.json({ error: \"少し待ってから送ってください\" }, 429,\n      { \"Retry-After\": \"60\" });\n  }\n  return null;\n}\napp.post(\"/api/rate\", (c) => rateLimit(c) ?? handleRate(c));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "X-Forwarded-For は詐称できるので、信頼できるプロキシ配下でだけ使う。Map はプロセス内メモリなので複数インスタンスでは共有されず、古いIPの掃除（定期削除）も要る。app.request のテストでは接続情報が無いため、取得失敗を握って通すかモックを渡す。",
+    "desc": "公開APIの連打対策は、接続元IPごとに直近1分の回数を数える固定窓が最小構成。IPはヘッダでなく接続情報から取る: Denoでは getConnInfo(c).remote.address（新しい分離パッケージは `@hono/deno`、Hono 4系は `hono/deno` から import）。上限を超えたら 429 と Retry-After を返す。"
    }
   ]
  },
@@ -491,6 +523,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "ローカル実行には --unstable-kv が必要な場合がある（バージョンによる）。件数が増えたら limit とカーソルでページングする。",
     "desc": "ランキングや共有データ程度なら Deno KV（組み込みのキーバリュー）が手軽。キーに配列を使うと prefix で一覧取得できる。ローカルではファイル、Deno Deploy ではそのまま永続化される。"
+   },
+   {
+    "title": "Deno KV atomic: カウンタと競合を守る",
+    "tags": [
+     "deno",
+     "kv",
+     "atomic",
+     "concurrency"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "// カウンタ: 評価の高/低を数える\nawait kv.atomic().sum([\"ratings\", slug, \"up\"], 1n).commit();\nconst total = (await kv.get([\"ratings\", slug, \"up\"])).value; // KvU64\nconsole.log(Number(total?.value ?? 0n));\n\n// 条件つき更新: 変わっていたら最大5回まで読み直す\nfor (let i = 0; i < 5; i++) {\n  const entry = await kv.get([\"stock\", id]);\n  if ((entry.value ?? 0) <= 0) break;\n  const res = await kv.atomic()\n    .check(entry)\n    .set([\"stock\", id], entry.value - 1)\n    .commit();\n  if (res.ok) break;\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "sum の値は Deno.KvU64（中身は bigint）で、通常の number とは別物。JSONで返す前に Number(...) へ変換する。check に versionstamp: null を渡すと「まだ無いときだけ書く」（重複登録防止）になる。",
+    "desc": "「読んで+1して書く」は同時リクエストで上書きし合って数が減る。単なるカウンタは kv.atomic().sum(key, 1n) でDB側に足させる（読み取り不要・競合なし）。値を見て決める更新は、読んだ entry を check に渡し、commit の ok が false なら読み直して再試行する（例外は飛ばない）。"
    }
   ]
  },
