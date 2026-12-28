@@ -417,6 +417,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "X-Forwarded-For は詐称できるので、信頼できるプロキシ配下でだけ使う。Map はプロセス内メモリなので複数インスタンスでは共有されず、古いIPの掃除（定期削除）も要る。app.request のテストでは接続情報が無いため、取得失敗を握って通すかモックを渡す。",
     "desc": "公開APIの連打対策は、接続元IPごとに直近1分の回数を数える固定窓が最小構成。IPはヘッダでなく接続情報から取る: Denoでは getConnInfo(c).remote.address（新しい分離パッケージは `@hono/deno`、Hono 4系は `hono/deno` から import）。上限を超えたら 429 と Retry-After を返す。"
+   },
+   {
+    "title": "遅いAPIは timeout で打ち切る",
+    "tags": [
+     "hono",
+     "timeout",
+     "middleware",
+     "http-exception"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { timeout } from \"hono/timeout\";\nimport { HTTPException } from \"hono/http-exception\";\n\napp.use(\"/api/*\", timeout(5000,\n  () => new HTTPException(504, { message: \"時間がかかりすぎました\" })));\n\napp.onError((err, c) => {\n  if (err instanceof HTTPException) {\n    return c.json({ error: err.message }, err.status);\n  }\n  return c.json({ error: \"サーバーエラー\" }, 500);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "timeout はストリーム（SSE等）には使えない。長く流す応答は stream.close と setTimeout で自分で閉じる。打ち切っても裏の処理自体は止まらないので、書き込み系は「応答は504だが保存済み」がありうる前提で冪等にしておく。",
+    "desc": "外部APIやKVが詰まったときにリクエストを無限に待たせないため、`hono/timeout` で上限（ミリ秒）を付ける。超えると例外が投げられるので、他のAPIと同じ error 形式にしたい場合は HTTPException のファクトリを第2引数に渡し、app.onError 側で error 形式へ寄せる。ファクトリ形式なら毎回新しいスタックが付く。"
    }
   ]
  },
@@ -470,6 +486,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "cors() 無指定は全オリジン許可（*）。Cookie や Authorization を送る credentials: true のときは * が使えず、具体的なオリジンの明示が必須。認証ミドルウェアより前に置く（プリフライトに認証情報は付かない）。",
     "desc": "フロント（GitHub Pages 等）と API（Deno Deploy 等）が別オリジンだと、ブラウザが応答の読み取りを止める。hono/cors の cors() をルートより前に app.use すると、プリフライト（OPTIONS）への応答も含めて面倒を見てくれる。origin は許可するフロントのオリジンを明示するのが基本。"
+   },
+   {
+    "title": "集計GETは etag で304を返す",
+    "tags": [
+     "hono",
+     "etag",
+     "cache",
+     "frontend"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { etag } from \"hono/etag\";\n\napp.use(\"/api/summary\", etag());\napp.get(\"/api/summary\", async (c) => {\n  c.header(\"Cache-Control\", \"public, max-age=30\");\n  return c.json(await readSummary());\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "etag は応答本文のダイジェストで判定するので、ハンドラ自体の実行（KV読み等）は省けない。省けるのは転送量とフロントの再描画。個人情報や認証つき応答に public を付けない。304でも保持されるヘッダは既定で Cache-Control / Date / ETag / Expires / Vary 等で、追加したいものは retainedHeaders で足す。",
+    "desc": "ハブやループが定期的に読む集計GET（評価サマリー等）は、変わっていないときに本文を送り直す必要がない。`hono/etag` を付けると応答に ETag が付き、次回ブラウザや fetch が If-None-Match を送ると、一致すれば本文なしの304が返る。Cache-Control と併せると「短時間は再利用、過ぎたら問い合わせ」になる。"
    },
    {
     "title": "WebSocket: upgradeWebSocket でリアルタイム連携",
@@ -545,6 +577,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
  {
   "name": "運用",
   "items": [
+   {
+    "title": "requestId と logger で障害を追えるようにする",
+    "tags": [
+     "hono",
+     "request-id",
+     "logger",
+     "middleware",
+     "observability"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { requestId, type RequestIdVariables } from \"hono/request-id\";\nimport { logger } from \"hono/logger\";\n\nconst app = new Hono<{ Variables: RequestIdVariables }>();\napp.use(\"*\", requestId());\napp.use(logger());\n\napp.onError((err, c) => {\n  console.error(c.get(\"requestId\"), err);\n  return c.json({ error: \"サーバーエラー\" }, 500);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "受け取った X-Request-Id は長さ上限（既定255）等で検証され、不正なら作り直される。ヘッダの読み書きを止めたい場合は headerName: \"\"。ログにトークンや本文を出さない（logger は出さないが、自前の console.error で混ぜない）。",
+    "desc": "「送ったのに届かない」と言われたときに追えるよう、全リクエストにIDを振ってログと応答に残す。`hono/request-id` は X-Request-Id ヘッダがあればそれを使い、無ければ crypto.randomUUID() で作って応答ヘッダにも返す。`hono/logger` はメソッド・パス・ステータス・所要時間を出す。フロントは失敗時に応答の X-Request-Id をトーストや報告に添えると、サーバーログと1対1で突き合わせられる。"
+   },
    {
     "title": "Deno.cron: 定期実行をコードに書く",
     "tags": [
