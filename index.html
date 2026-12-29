@@ -631,6 +631,57 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "main.ts のトップレベルで Deno.serve するとテストでもサーバーが立ってしまう。app の組み立てと起動を分け、テストからは app だけ import する。c.env のモックは app.request の第3引数で渡せる。",
     "desc": "Hono の app は fetch 関数そのものなので、ポートを開かずに `app.request()` でリクエストを流して Response を検証できる。Deno なら標準の Deno.test と組み合わせ、入力検証・認証・エラー形式の回帰を自動化する。"
+   },
+   {
+    "title": "secureHeaders で安全側のヘッダを一括で付ける",
+    "tags": [
+     "hono",
+     "secure-headers",
+     "security",
+     "middleware",
+     "csp"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { secureHeaders } from \"hono/secure-headers\";\n\napp.use(secureHeaders({\n  xFrameOptions: \"DENY\", // 埋め込みを許さない\n  contentSecurityPolicy: {\n    defaultSrc: [\"'self'\"],\n    scriptSrc: [\"'self'\"],\n    styleSrc: [\"'self'\", \"'unsafe-inline'\"],\n    imgSrc: [\"'self'\", \"data:\"],\n  },\n}));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "既定の Cross-Origin-Resource-Policy: same-origin は、別オリジンから画像等を読み込ませたい場合に邪魔になる。その用途があるルートだけ緩める。ハンドラ側で付けた同じヘッダを残したい場合は `overwrite: false`（対応バージョンを確認）。CSPは付けた直後に実ページを開いて、コンソールのブロック警告が無いか必ず見る。",
+    "desc": "HTMLやAPIを配信するサーバーは、まず `hono/secure-headers` の `secureHeaders()` を全ルートに付ける。既定で Strict-Transport-Security、X-Content-Type-Options: nosniff、X-Frame-Options: SAMEORIGIN、Referrer-Policy: no-referrer、Cross-Origin-Opener/Resource-Policy などが付き、X-Powered-By は消える。個別に消すときは `false`、値を変えるときは文字列を渡す。Content-Security-Policy は既定では付かないので、HTMLを出すなら `contentSecurityPolicy` で明示する。"
+   },
+   {
+    "title": "cache ミドルウェアで集計GETを丸ごとキャッシュする",
+    "tags": [
+     "hono",
+     "cache",
+     "cache-api",
+     "deno",
+     "performance"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { cache } from \"hono/cache\";\n\napp.get(\n  \"/api/summary\",\n  cache({\n    cacheName: \"workshop-summary\",\n    cacheControl: \"max-age=60\",\n    wait: true, // Denoでは必須\n  }),\n  async (c) => c.json(await buildSummary()),\n);",
+    "preview": "",
+    "preview_height": 180,
+    "note": "キャッシュは全クライアント共有で、ログイン済みユーザー向けの応答もそのまま保存されうる。個人ごとの応答には付けないか、`Cache-Control: private`／`no-store` を返して保存を止める。DenoはCache-Controlの期限を自動で尊重しない場合があるため、更新の仕組み（短いmax-ageやキー変更）を自分で決める。鮮度が要る管理用GETには付けない。",
+    "desc": "誰が見ても同じ集計・ランキングのようなGETは、`hono/cache` で応答ごとキャッシュするとKVやDBの読みを減らせる。Web標準のCache APIを使い、Deno（1.26+／Deno Deploy）でも動く。Denoでは書き込み完了を待つ `wait: true` が必要。etagで304を返す手書き方式と違い、ハンドラ自体を実行しない。"
+   },
+   {
+    "title": "timing で遅い場所を Server-Timing に出す",
+    "tags": [
+     "hono",
+     "timing",
+     "server-timing",
+     "performance",
+     "observability"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { timing, wrapTime, type TimingVariables } from \"hono/timing\";\n\nconst app = new Hono<{ Variables: TimingVariables }>();\napp.use(timing());\n\napp.get(\"/api/summary\", async (c) => {\n  const rows = await wrapTime(c, \"kv\", listRatings());\n  return c.json({ count: rows.length });\n});\n// 応答: Server-Timing: total;dur=12.3, kv;dur=9.8",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`timing()` を付け忘れたルートで startTime 等を呼ぶと警告が出て記録されない。別オリジンのフロントから読ませたい場合は `crossOrigin` オプションで Timing-Allow-Origin を出す（既定は出さない）。内部の処理名が外に見えるので、公開APIでは名前を無難なものにし、必要なら `enabled` で管理用・開発時だけ有効にする。",
+    "desc": "「なんとなく遅い」を切り分けるなら `hono/timing`。`timing()` を付けると応答ヘッダ Server-Timing に全体時間が入り、ブラウザのネットワークパネルで見える。DBや外部APIなど区間ごとに `startTime`／`endTime`、Promiseなら `wrapTime` で名前付きの内訳を足せる。"
    }
   ]
  }
