@@ -385,6 +385,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "desc": "フロント連携で一番効くのは「エラー形式を1つに決める」こと。c.req.json() は壊れた JSON で例外を投げるので try で受け、型を検証してから使う（localStorage の型検証と同じ考え方）。"
    },
    {
+    "title": "validator で検証をハンドラの前に置く",
+    "tags": [
+     "hono",
+     "validator",
+     "validation",
+     "middleware",
+     "typescript"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { validator } from \"hono/validator\";\n\napp.post(\n  \"/api/scores\",\n  validator(\"json\", (value, c) => {\n    const name = typeof value.name === \"string\" ? value.name.trim() : \"\";\n    const score = value.score;\n    if (!name || typeof score !== \"number\" || !Number.isFinite(score)) {\n      return c.json({ error: \"name（文字列）と score（数値）が必要です\" }, 400);\n    }\n    return { name, score }; // この形が c.req.valid(\"json\") の型になる\n  }),\n  (c) => {\n    const { name, score } = c.req.valid(\"json\");\n    return c.json({ ok: true, name, score }, 201);\n  },\n);",
+    "preview": "",
+    "preview_height": 180,
+    "note": "json / form は Content-Type が合わないと本文が空オブジェクトとして渡る（テストの app.request でもヘッダを付ける）。header のキーは小文字で書く。型推論が効くのは validator をメソッドに直接付けたときで、app.use 経由では検証は動いてもハンドラに型は伝わらない。スキーマで書きたい規模になったら @hono/zod-validator 等の第三者バリデータへ差し替える（受け取り方は同じ）。",
+    "desc": "手書きの型検証が増えてきたら `hono/validator` に寄せる。対象（json / form / query / param / header / cookie）と検証関数を渡すと、検証関数の戻り値がそのままハンドラの `c.req.valid(\"json\")` の型になる。検証関数が Response を返せばそこで打ち切り、値を返せば整えた値として次へ進む。複数対象は validator を並べる（param と json の両方など）。"
+   },
+   {
     "title": "管理用APIを bearerAuth で閉じる",
     "tags": [
      "hono",
@@ -548,6 +565,24 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "data は文字列なのでオブジェクトは JSON.stringify する。コールバック内の例外は app.onError に届かないので、streamSSE の第3引数にエラーハンドラを渡すか自分で try する。クライアントから送る必要が出たら WebSocket に切り替える。",
     "desc": "「更新があったら画面に知らせる」だけなら WebSocket より Server-Sent Events が軽い。`hono/streaming` の streamSSE が text/event-stream のヘッダを付け、フロントは標準の EventSource で受ける（切断時は自動で再接続する）。"
+   },
+   {
+    "title": "RPC: hc クライアントでAPIの型をフロントと共有する",
+    "tags": [
+     "hono",
+     "rpc",
+     "hc",
+     "client",
+     "typescript",
+     "frontend"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "// server.ts\nimport { Hono } from \"hono\";\nimport { validator } from \"hono/validator\";\n\nconst route = new Hono().post(\n  \"/posts\",\n  validator(\"json\", (value, c) => {\n    if (typeof value.title !== \"string\" || !value.title.trim()) {\n      return c.json({ error: \"title が必要です\" }, 400);\n    }\n    return { title: value.title.trim() };\n  }),\n  (c) => c.json({ ok: true, title: c.req.valid(\"json\").title }, 201),\n);\nexport type AppType = typeof route;\n\n// client.ts（フロント側。型だけ import するのでサーバーのコードは混ざらない）\nimport { hc } from \"hono/client\";\nimport type { AppType } from \"./server.ts\";\n\nconst client = hc<AppType>(\"/api\");\nconst res = await client.posts.$post({ json: { title: \"こんにちは\" } });\nif (res.status === 201) {\n  const data = await res.json(); // { ok: true, title: string } と分かる\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "ルートを別々の文で足すと型に積み上がらないので、チェーンして1つの変数に受ける。動的セグメントは `client.posts[\":id\"].$get({ param: { id: \"42\" } })` の形。応答は fetch の Response 互換なので、HTTPエラーで例外にはならず res.ok / status の確認は自分で書く。app.onError や全体ミドルウェアのエラー応答は型に含まれない（必要なら ApplyGlobalResponse で足す）。型が効く前提として client / server 両方の tsconfig で strict を有効にする。",
+    "desc": "フロントとバックエンドを同じ TypeScript で書くなら、Hono の RPC で API の仕様を型のまま共有できる。サーバー側はルート定義をチェーンして変数に入れ、その `typeof` を AppType として export する。フロントは `hono/client` の `hc<AppType>(url)` でクライアントを作り、`client.posts.$post({ json: {...} })` のように呼ぶ。validator で決めた入力の型と、`c.json()` の出力の型（ステータスコード明示で分岐も）が補完・検査される。コード生成は要らない。"
    }
   ]
  },
