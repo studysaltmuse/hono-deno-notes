@@ -620,6 +620,57 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "sum の値は Deno.KvU64（中身は bigint）で、通常の number とは別物。JSONで返す前に Number(...) へ変換する。check に versionstamp: null を渡すと「まだ無いときだけ書く」（重複登録防止）になる。",
     "desc": "「読んで+1して書く」は同時リクエストで上書きし合って数が減る。単なるカウンタは kv.atomic().sum(key, 1n) でDB側に足させる（読み取り不要・競合なし）。値を見て決める更新は、読んだ entry を check に渡し、commit の ok が false なら読み直して再試行する（例外は飛ばない）。"
+   },
+   {
+    "title": "Deno KV watch: 変更をポーリングなしで受け取る",
+    "tags": [
+     "deno",
+     "kv",
+     "watch",
+     "realtime",
+     "sse"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "app.get(\"/api/summary/stream\", (c) =>\n  streamSSE(c, async (stream) => {\n    const changes = kv.watch([[\"ratings\", \"summary\"]]);\n    for await (const [entry] of changes) {\n      if (stream.aborted) break;\n      await stream.writeSSE({ data: JSON.stringify(entry.value ?? {}) });\n    }\n  }));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "監視できるキーは最大10件。中間の状態は全部届くとは限らず、最新状態へ追いつく形でまとまることがあるので、「1回ごとのイベント」ではなく「現在の値」として扱う。値が無いキーは value / versionstamp が null で届く。切断時にループを抜けないと watch が残るので、stream.aborted の確認を忘れない。",
+    "desc": "集計や部屋の状態のように「変わったら画面へ流したい」値は、フロントが数秒ごとにGETするより `kv.watch(keys)` が素直。監視するキーの配列を渡すと ReadableStream が返り、どれかの versionstamp が変わるたびに、キーと同じ順序・同じ長さの entry 配列が流れる。SSE の streamSSE と組み合わせると、KVの変更がそのままブラウザへ届く。"
+   },
+   {
+    "title": "Deno KV キュー: enqueue と listenQueue で後回しにする",
+    "tags": [
+     "deno",
+     "kv",
+     "queue",
+     "enqueue",
+     "background"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "// 起動時に一度だけ登録（型ガードで中身を検証する）\nkv.listenQueue(async (msg: unknown) => {\n  if (!isNotifyJob(msg)) return;\n  await sendNotification(msg); // 例外を投げると自動で再試行される\n});\n\n// 保存と投入を atomic で束ねる\nawait kv.atomic()\n  .set([\"posts\", id], post)\n  .enqueue({ type: \"notify\", postId: id })\n  .commit();\n\n// 24時間後に届ける予約\nawait kv.enqueue({ type: \"survey\", userId }, { delay: 1000 * 60 * 60 * 24 });",
+    "preview": "",
+    "preview_height": 180,
+    "note": "配信は at-least-once で、失敗時は同じメッセージが複数回届きうる。ハンドラは冪等にし、処理済み印（nonceキー等）を atomic で消す形にすると二重処理を防げる。順序も厳密には保証されない。届かなかった場合の置き場所は `keysIfUndelivered` で指定できる。デプロイ先のプラットフォームでキューが使えるかは、採用前に公式ドキュメントで確認する。",
+    "desc": "通知送信や集計の再計算のように「応答を待たせたくない仕事」は `kv.enqueue(message)` でキューへ渡し、起動時に一度だけ登録する `kv.listenQueue(handler)` が処理する。`delay`（ミリ秒）で将来の時刻へ予約もできる。データ保存とジョブ投入を同時に成功させたいときは、atomic の中に `.enqueue(...)` を入れると、保存できたときだけジョブが入る。"
+   },
+   {
+    "title": "Deno KV expireIn: セッションに寿命を付ける",
+    "tags": [
+     "deno",
+     "kv",
+     "ttl",
+     "expire",
+     "session"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "const SESSION_MS = 1000 * 60 * 60 * 24 * 7; // 7日\nawait kv.set([\"sessions\", sessionId],\n  { userId, expiresAt: Date.now() + SESSION_MS },\n  { expireIn: SESSION_MS });\n\nconst entry = await kv.get([\"sessions\", sessionId]);\nif (!entry.value || entry.value.expiresAt <= Date.now()) {\n  // 期限切れとして扱う\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "expireIn は「その時刻以降に消えてよい」という最速の期限で、過ぎてもしばらく見えることがある。セキュリティ上厳密に切りたい場合は、値の中にも expiresAt を入れて読み取り後に必ず比べる。expireIn を付けなければキーは消えない。",
+    "desc": "一時トークンやセッションのように「いずれ消えてよい」値は、`kv.set(key, value, { expireIn })` でミリ秒の寿命を付けると掃除ジョブなしで消える。同じ atomic で同じ expireIn を付けた複数キーは、まとめて期限切れになる。"
    }
   ]
  },
