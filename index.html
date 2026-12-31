@@ -464,6 +464,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "timeout はストリーム（SSE等）には使えない。長く流す応答は stream.close と setTimeout で自分で閉じる。打ち切っても裏の処理自体は止まらないので、書き込み系は「応答は504だが保存済み」がありうる前提で冪等にしておく。",
     "desc": "外部APIやKVが詰まったときにリクエストを無限に待たせないため、`hono/timeout` で上限（ミリ秒）を付ける。超えると例外が投げられるので、他のAPIと同じ error 形式にしたい場合は HTTPException のファクトリを第2引数に渡し、app.onError 側で error 形式へ寄せる。ファクトリ形式なら毎回新しいスタックが付く。"
+   },
+   {
+    "title": "c.set / c.get でミドルウェアから値を渡す",
+    "tags": [
+     "hono",
+     "context",
+     "variables",
+     "middleware"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "type Variables = { userId: string };\nconst app = new Hono<{ Variables: Variables }>();\n\napp.use(\"/api/*\", async (c, next) => {\n  const userId = await verifyToken(c.req.header(\"Authorization\"));\n  if (!userId) return c.json({ error: \"認証が必要です\" }, 401);\n  c.set(\"userId\", userId);\n  await next();\n});\n\napp.get(\"/api/me\", (c) => c.json({ userId: c.get(\"userId\") }));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "値はそのリクエストの中だけ生き、別リクエストへは残らない（だから同時リクエスト同士で混ざらない）。逆に、リクエストをまたいで残したいものは KV 等の永続化へ。`c.get` が undefined になりうる経路（ミドルウェアを通らないルート）では、型が付いていても実行時の確認を省かない。",
+    "desc": "認証ミドルウェアで分かった利用者や、計測の開始時刻のように「このリクエストの間だけ共有したい値」は、グローバル変数ではなく Context に置く。`c.set(key, value)` で置き、後段のミドルウェアやハンドラが `c.get(key)`（または `c.var.key`）で読む。`Hono<{ Variables: ... }>` と型を宣言しておくと、キー名の打ち間違いと値の型違いをコンパイル時に拾える。"
    }
   ]
  },
@@ -671,6 +687,41 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "expireIn は「その時刻以降に消えてよい」という最速の期限で、過ぎてもしばらく見えることがある。セキュリティ上厳密に切りたい場合は、値の中にも expiresAt を入れて読み取り後に必ず比べる。expireIn を付けなければキーは消えない。",
     "desc": "一時トークンやセッションのように「いずれ消えてよい」値は、`kv.set(key, value, { expireIn })` でミリ秒の寿命を付けると掃除ジョブなしで消える。同じ atomic で同じ expireIn を付けた複数キーは、まとめて期限切れになる。"
+   },
+   {
+    "title": "Deno KV 二次索引: 別の条件でも引けるようにする",
+    "tags": [
+     "deno",
+     "kv",
+     "index",
+     "atomic",
+     "secondary-index"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "const primary = [\"users\", user.id];\nconst byEmail = [\"users_by_email\", user.email];\nconst res = await kv.atomic()\n  .check({ key: primary, versionstamp: null })\n  .check({ key: byEmail, versionstamp: null }) // メール重複を弾く\n  .set(primary, user)\n  .set(byEmail, user.id)\n  .commit();\nif (!res.ok) return c.json({ error: \"登録済みです\" }, 409);\n\n// 引くときは2段: 索引 → id → 本体\nconst id = (await kv.get<string>(byEmail)).value;\nconst found = id ? (await kv.get([\"users\", id])).value : null;",
+    "preview": "",
+    "preview_height": 180,
+    "note": "索引に本体のコピーを置くと更新漏れで食い違うので、索引には id だけを置くのが基本。削除も本体と索引を同じ atomic で消す。索引が壊れたときの修復（本体を全走査して索引を作り直す管理用処理）を最初から用意しておくと安心。",
+    "desc": "KV はキーでしか引けないので、「IDでもメールでも引きたい」なら索引キーを自分で作る。本体は `[\"users\", id]`、索引は `[\"users_by_email\", email]` に id だけを置き、書き込みは必ず `kv.atomic()` で両方を同時に更新する。メール変更時は古い索引の削除も同じ atomic に入れ、片方だけ新しい状態を作らない。一意にしたい条件は、索引キーが「まだ無いこと」を `check({ key, versionstamp: null })` で条件にする。"
+   },
+   {
+    "title": "Deno KV list の cursor でページングする",
+    "tags": [
+     "deno",
+     "kv",
+     "list",
+     "cursor",
+     "pagination",
+     "reverse"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "app.get(\"/api/posts\", async (c) => {\n  const cursor = c.req.query(\"cursor\") || undefined;\n  const iter = kv.list({ prefix: [\"posts\"] }, { limit: 20, cursor, reverse: true });\n  const rows = [];\n  for await (const e of iter) rows.push(e.value);\n  // ちょうど20件返ったら続きがあるかもしれない合図として cursor を渡す\n  return c.json({ rows, nextCursor: rows.length === 20 ? iter.cursor : null });\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "cursor は不透明な文字列として扱い、フロントで組み立てたり中身に依存したりしない。`reverse: true` でも selector の start/end は昇順の意味のまま（start が下限・end が上限で、end は含まない）。ページング中に挿入・削除があると重複や飛びは起こりうるので、厳密な一貫性が要る一覧には向かない。",
+    "desc": "一覧APIで prefix の全件を毎回返すと、件数が増えたときに重くなる。`kv.list(selector, { limit })` で1ページ分だけ読み、イテレータの `cursor` を応答に添えてフロントへ渡し、次回その cursor を渡し返してもらうと続きから読める。新しい順が欲しいときはキーに時刻や連番を入れて `reverse: true` で逆向きに読む。"
    }
   ]
  },
