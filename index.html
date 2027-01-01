@@ -497,6 +497,40 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "署名は改ざん検知で、暗号化ではない。中身は読めるので個人情報や秘密は入れず、IDだけ入れて本体はKV等で引く。`getSignedCookie` は署名検証に失敗すると `false`、クッキー自体が無い・署名形式でない場合は `undefined` を返すので、`if (!userId)` で両方まとめて弾ける。両関数とも非同期（await を忘れない）。`secure: true` はHTTPS前提で、ローカルのhttp開発ではクッキーが送られない点に注意。maxAge は400日を超えると例外になる。",
     "desc": "ログイン状態や「この端末は確認済み」のような小さな値をクッキーに持たせるとき、素のクッキーはブラウザ側で書き換えられる。`hono/cookie` の `setSignedCookie` / `getSignedCookie` は WebCrypto の HMAC-SHA256 で署名を付け、書き換えられた値は検証で落ちる。秘密鍵は環境変数から読み、未設定なら起動時に落とす（bearerAuth の fail closed と同じ線引き）。"
+   },
+   {
+    "title": "csrf で「他サイトのフォームからの送信」を止める",
+    "tags": [
+     "hono",
+     "csrf",
+     "security",
+     "form",
+     "middleware"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { csrf } from \"hono/csrf\";\n\n// 既定: 自分のオリジンからの送信だけ許可\napp.use(csrf());\n\n// 別オリジンのフロントを許可するとき（オリジンは scheme+host+port だけ、末尾スラッシュなし）\napp.use(csrf({ origin: [\"https://app.example.com\", \"https://admin.example.com\"] }));\n\napp.post(\"/account/email\", async (c) => {\n  const body = await c.req.parseBody();\n  // ここに来た時点で、他サイトのフォーム由来ではない\n  return c.json({ ok: true, email: String(body[\"email\"] ?? \"\") });\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "検査するのは GET/HEAD/OPTIONS 以外で、Content-Type がフォームで送れる形（application/x-www-form-urlencoded・multipart/form-data・text/plain 等）のときだけ。JSONのPOSTはフォームでは作れないので対象外（そちらはCORSと認証で守る）。GETで状態を変える設計はこのミドルウェアでは守れないので、変更は必ずPOST等にする。Originヘッダを落とす古いブラウザやリバースプロキシ環境では誤って止まることがあり、その場合はトークン方式に切り替える。webhookのように他所からのPOSTを受ける口は、対象パスを分けて外す。",
+    "desc": "クッキーでログイン状態を持つサーバーは、他サイトに置かれたフォームから勝手にPOSTされる（CSRF）危険がある。`hono/csrf` の `csrf()` は Origin ヘッダと Sec-Fetch-Site ヘッダのどちらかが通れば許可し、両方落ちたら403で止める。状態を変えるルートより前に置くだけでよい。"
+   },
+   {
+    "title": "JWTは sign で発行し verify で確かめる（decode は信用しない）",
+    "tags": [
+     "hono",
+     "jwt",
+     "auth",
+     "token",
+     "security"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { sign, verify } from \"hono/jwt\";\n\nconst secret = Deno.env.get(\"JWT_SECRET\");\nif (!secret) throw new Error(\"JWT_SECRET が未設定です\");\n\napp.post(\"/login\", async (c) => {\n  const userId = await checkCredentials(c); // 認証そのものは別途\n  if (!userId) return c.json({ error: \"認証に失敗しました\" }, 401);\n  const token = await sign(\n    { sub: userId, exp: Math.floor(Date.now() / 1000) + 60 * 60 }, // 1時間\n    secret,\n  );\n  return c.json({ token });\n});\n\napp.get(\"/api/me\", async (c) => {\n  const auth = c.req.header(\"Authorization\") ?? \"\";\n  const token = auth.startsWith(\"Bearer \") ? auth.slice(7) : \"\";\n  try {\n    const payload = await verify(token, secret, \"HS256\");\n    return c.json({ userId: payload.sub });\n  } catch {\n    return c.json({ error: \"トークンが無効です\" }, 401);\n  }\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`decode(token)` は署名を確かめず中身を読むだけなので、認証の判断に使ってはいけない（中身は誰でも読めるし、書き換えたものも読める）。exp は秒単位のUNIX時刻で、入れ忘れると期限なしトークンになる。verify の alg は必須で、発行側と揃える。トークンは発行後に取り消せないので、寿命は短くし、即時失効が要る場面では署名付きクッキー＋KVのセッション方式を選ぶ。",
+    "desc": "「誰が・いつまで」をサーバー側に保存せずトークン自体に持たせたいときは `hono/jwt`。`sign(payload, secret)` で署名して発行し、受け取った側は `verify(token, secret, \"HS256\")` で署名と時刻の主張（exp・nbf・iat）を確かめる。秘密鍵は環境変数から読み、未設定なら起動時に落とす。"
    }
   ]
  },
@@ -633,6 +667,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "同名の欄が複数あるとき、既定では最後の値だけが残る。全部ほしいときは欄名に `[]` を付ける（`body[\"file[]\"]` が常に配列）か `parseBody({ all: true })` を使う（1件だけだと配列にならない点に注意）。`file.type` は送信側の申告にすぎないので、厳密さが要る場面では中身の先頭バイトでも確認する。フロント側は FormData をそのまま fetch の body に渡し、Content-Type は自分で付けない（境界文字列をブラウザに任せる）。",
     "desc": "JSONでない入力（HTMLフォーム、画像アップロード）は `c.req.parseBody()` で受ける。`multipart/form-data` と `application/x-www-form-urlencoded` の両方に対応し、テキスト欄は文字列、ファイル欄は `File` になる。保存や転送の前に、型・大きさ・種類を必ず検証する。"
+   },
+   {
+    "title": "html ヘルパーでサーバー側の文字列を自動エスケープする",
+    "tags": [
+     "hono",
+     "html",
+     "xss",
+     "escape",
+     "template"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { html, raw } from \"hono/html\";\n\nfunction greeting(name: string) {\n  return html`<p>こんにちは、${name}さん。<\/p>`;\n}\n\napp.get(\"/hello/:name\", (c) => {\n  const name = c.req.param(\"name\"); // \"<script>...\" のような入力でも文字として出る\n  return c.html(html`<!doctype html>\n    <h1>挨拶<\/h1>\n    ${greeting(name)}\n    ${raw(\"<hr>\")}`);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`raw()` はエスケープを外してそのまま出す口で、自分で用意した固定のHTML断片にだけ使う。利用者の入力や外部から来た文字列を raw に渡すと、自動エスケープの意味が消える。属性値の中に差し込む場合もエスケープは効くが、href に利用者入力を入れるような「URLとして安全か」は別問題なので、スキームの許可リストで確かめる。",
+    "desc": "サーバーでHTMLを組み立てるとき、文字列連結で利用者の入力を差し込むとXSSの穴になる。`hono/html` の `html` タグ付きテンプレートは、差し込んだ値を自動でエスケープする。部品として切り出して入れ子にもできる。"
    }
   ]
  },
