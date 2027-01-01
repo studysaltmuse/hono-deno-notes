@@ -480,6 +480,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "値はそのリクエストの中だけ生き、別リクエストへは残らない（だから同時リクエスト同士で混ざらない）。逆に、リクエストをまたいで残したいものは KV 等の永続化へ。`c.get` が undefined になりうる経路（ミドルウェアを通らないルート）では、型が付いていても実行時の確認を省かない。",
     "desc": "認証ミドルウェアで分かった利用者や、計測の開始時刻のように「このリクエストの間だけ共有したい値」は、グローバル変数ではなく Context に置く。`c.set(key, value)` で置き、後段のミドルウェアやハンドラが `c.get(key)`（または `c.var.key`）で読む。`Hono<{ Variables: ... }>` と型を宣言しておくと、キー名の打ち間違いと値の型違いをコンパイル時に拾える。"
+   },
+   {
+    "title": "署名付きクッキーで「改ざんされていない値」だけ信じる",
+    "tags": [
+     "hono",
+     "cookie",
+     "session",
+     "auth",
+     "security"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { deleteCookie, getSignedCookie, setSignedCookie } from \"hono/cookie\";\n\nconst secret = Deno.env.get(\"COOKIE_SECRET\");\nif (!secret) throw new Error(\"COOKIE_SECRET が未設定です\");\n\napp.post(\"/login\", async (c) => {\n  const userId = await checkCredentials(c); // 認証そのものは別途\n  if (!userId) return c.json({ error: \"認証に失敗しました\" }, 401);\n  await setSignedCookie(c, \"session\", userId, secret, {\n    path: \"/\", httpOnly: true, secure: true, sameSite: \"Lax\",\n    maxAge: 60 * 60 * 8, // 秒\n  });\n  return c.json({ ok: true });\n});\n\napp.get(\"/api/me\", async (c) => {\n  const userId = await getSignedCookie(c, secret, \"session\");\n  if (!userId) return c.json({ error: \"ログインが必要です\" }, 401);\n  return c.json({ userId });\n});\n\napp.post(\"/logout\", (c) => {\n  deleteCookie(c, \"session\", { path: \"/\" }); // path を発行時と揃える\n  return c.json({ ok: true });\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "署名は改ざん検知で、暗号化ではない。中身は読めるので個人情報や秘密は入れず、IDだけ入れて本体はKV等で引く。`getSignedCookie` は署名検証に失敗すると `false`、クッキー自体が無い・署名形式でない場合は `undefined` を返すので、`if (!userId)` で両方まとめて弾ける。両関数とも非同期（await を忘れない）。`secure: true` はHTTPS前提で、ローカルのhttp開発ではクッキーが送られない点に注意。maxAge は400日を超えると例外になる。",
+    "desc": "ログイン状態や「この端末は確認済み」のような小さな値をクッキーに持たせるとき、素のクッキーはブラウザ側で書き換えられる。`hono/cookie` の `setSignedCookie` / `getSignedCookie` は WebCrypto の HMAC-SHA256 で署名を付け、書き換えられた値は検証で落ちる。秘密鍵は環境変数から読み、未設定なら起動時に落とす（bearerAuth の fail closed と同じ線引き）。"
    }
   ]
  },
@@ -599,6 +616,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "ルートを別々の文で足すと型に積み上がらないので、チェーンして1つの変数に受ける。動的セグメントは `client.posts[\":id\"].$get({ param: { id: \"42\" } })` の形。応答は fetch の Response 互換なので、HTTPエラーで例外にはならず res.ok / status の確認は自分で書く。app.onError や全体ミドルウェアのエラー応答は型に含まれない（必要なら ApplyGlobalResponse で足す）。型が効く前提として client / server 両方の tsconfig で strict を有効にする。",
     "desc": "フロントとバックエンドを同じ TypeScript で書くなら、Hono の RPC で API の仕様を型のまま共有できる。サーバー側はルート定義をチェーンして変数に入れ、その `typeof` を AppType として export する。フロントは `hono/client` の `hc<AppType>(url)` でクライアントを作り、`client.posts.$post({ json: {...} })` のように呼ぶ。validator で決めた入力の型と、`c.json()` の出力の型（ステータスコード明示で分岐も）が補完・検査される。コード生成は要らない。"
+   },
+   {
+    "title": "parseBody でフォームとファイルを受け取る",
+    "tags": [
+     "hono",
+     "form",
+     "upload",
+     "multipart",
+     "parseBody"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { bodyLimit } from \"hono/body-limit\";\n\napp.post(\n  \"/api/upload\",\n  bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => c.json({ error: \"ファイルが大きすぎます\" }, 413) }),\n  async (c) => {\n    const body = await c.req.parseBody();\n    const file = body[\"file\"];\n    const caption = typeof body[\"caption\"] === \"string\" ? body[\"caption\"].trim() : \"\";\n    if (!(file instanceof File) || file.size === 0) {\n      return c.json({ error: \"ファイルが必要です\" }, 400);\n    }\n    if (![\"image/png\", \"image/jpeg\"].includes(file.type)) {\n      return c.json({ error: \"PNGかJPEGにしてください\" }, 400);\n    }\n    const bytes = new Uint8Array(await file.arrayBuffer());\n    // ここでKV・ストレージ等へ保存する（file.name をそのままパスにしない）\n    return c.json({ ok: true, name: file.name, size: bytes.length, caption }, 201);\n  },\n);",
+    "preview": "",
+    "preview_height": 180,
+    "note": "同名の欄が複数あるとき、既定では最後の値だけが残る。全部ほしいときは欄名に `[]` を付ける（`body[\"file[]\"]` が常に配列）か `parseBody({ all: true })` を使う（1件だけだと配列にならない点に注意）。`file.type` は送信側の申告にすぎないので、厳密さが要る場面では中身の先頭バイトでも確認する。フロント側は FormData をそのまま fetch の body に渡し、Content-Type は自分で付けない（境界文字列をブラウザに任せる）。",
+    "desc": "JSONでない入力（HTMLフォーム、画像アップロード）は `c.req.parseBody()` で受ける。`multipart/form-data` と `application/x-www-form-urlencoded` の両方に対応し、テキスト欄は文字列、ファイル欄は `File` になる。保存や転送の前に、型・大きさ・種類を必ず検証する。"
    }
   ]
  },
@@ -827,6 +861,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "`timing()` を付け忘れたルートで startTime 等を呼ぶと警告が出て記録されない。別オリジンのフロントから読ませたい場合は `crossOrigin` オプションで Timing-Allow-Origin を出す（既定は出さない）。内部の処理名が外に見えるので、公開APIでは名前を無難なものにし、必要なら `enabled` で管理用・開発時だけ有効にする。",
     "desc": "「なんとなく遅い」を切り分けるなら `hono/timing`。`timing()` を付けると応答ヘッダ Server-Timing に全体時間が入り、ブラウザのネットワークパネルで見える。DBや外部APIなど区間ごとに `startTime`／`endTime`、Promiseなら `wrapTime` で名前付きの内訳を足せる。"
+   },
+   {
+    "title": "compress は置き場所で要否が変わる",
+    "tags": [
+     "hono",
+     "compress",
+     "gzip",
+     "performance",
+     "middleware"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { compress } from \"hono/compress\";\n\n// 自前サーバーでだけ有効にする（Deploy では付けない）\nif (Deno.env.get(\"SELF_HOSTED\") === \"1\") {\n  app.use(compress({ threshold: 1024 }));\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "既に圧縮済みの画像・動画には効かず、contentTypeFilter の既定でも対象外になる。SSEのようなストリーム応答に付けると届き方が変わるので、長く流すルートには付けないか全体から外す。圧縮後は Content-Length が消え、強いETagは弱いETag（W/付き）になるため、etag ミドルウェアと併用するときは順序と304の挙動を実機で確認する。",
+    "desc": "大きなJSONやHTMLは `hono/compress` で gzip / deflate 圧縮できる。Accept-Encoding を見て自動で選び、既定では1024バイト未満の応答は圧縮しない（threshold で変更可）。ただし Deno Deploy や Cloudflare Workers では基盤側が自動で圧縮するので、このミドルウェアは不要。自前のDenoサーバーやVPSで配信するときだけ付ける。"
    }
   ]
  }
