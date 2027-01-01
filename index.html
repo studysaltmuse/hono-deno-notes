@@ -929,6 +929,56 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "既に圧縮済みの画像・動画には効かず、contentTypeFilter の既定でも対象外になる。SSEのようなストリーム応答に付けると届き方が変わるので、長く流すルートには付けないか全体から外す。圧縮後は Content-Length が消え、強いETagは弱いETag（W/付き）になるため、etag ミドルウェアと併用するときは順序と304の挙動を実機で確認する。",
     "desc": "大きなJSONやHTMLは `hono/compress` で gzip / deflate 圧縮できる。Accept-Encoding を見て自動で選び、既定では1024バイト未満の応答は圧縮しない（threshold で変更可）。ただし Deno Deploy や Cloudflare Workers では基盤側が自動で圧縮するので、このミドルウェアは不要。自前のDenoサーバーやVPSで配信するときだけ付ける。"
+   },
+   {
+    "title": "contextStorage で深い関数から c を引く（引き回しをやめる）",
+    "tags": [
+     "hono",
+     "context-storage",
+     "getContext",
+     "async-local-storage"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { contextStorage, getContext, tryGetContext } from \"hono/context-storage\";\n\napp.use(contextStorage()); // 他のミドルウェアより前に置く\n\nfunction logWithId(message) {\n  const c = tryGetContext(); // リクエスト外でも落ちない版\n  console.log(c?.get(\"requestId\") ?? \"-\", message);\n}\n\napp.get(\"/api/summary\", async (c) => {\n  logWithId(\"集計開始\"); // c を渡さなくても requestId が付く\n  return c.json(await buildSummary());\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`getContext()` はリクエスト外（起動時・cron・応答後の setTimeout 等）で呼ぶと例外を投げる。外でも呼ばれうる関数は `tryGetContext()` で undefined を受ける。便利さの裏で依存が見えなくなるので、業務ロジックの引数は明示のままにし、横断的な値（requestId・認証済みユーザー等）に限る。",
+    "desc": "ハンドラから何段も下の関数（ログ・集計・保存）へ c を引き回すのが辛くなったら、`hono/context-storage` の `contextStorage()` を最初に付けると、リクエスト処理のどこからでも `getContext()` で同じ Context を引ける。requestId のような「全ログに添えたい値」を深い関数で読む用途に向く。AsyncLocalStorage を使うので、対応ランタイムであることが前提（Deno は対応）。"
+   },
+   {
+    "title": "ipRestriction で管理画面を接続元IPで閉じる",
+    "tags": [
+     "hono",
+     "ip-restriction",
+     "security",
+     "allowlist",
+     "cidr"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { getConnInfo } from \"@hono/deno\"; // Hono 4系は \"hono/deno\"\nimport { ipRestriction } from \"hono/ip-restriction\";\n\napp.use(\"/api/admin/*\", ipRestriction(getConnInfo, {\n  denyList: [],\n  allowList: [\"127.0.0.1\", \"::1\"], // 自宅・固定IP等を足す\n}, (remote, c) => c.json({ error: \"この接続元からは入れません\" }, 403)));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "判定は接続情報のIPで行い、X-Forwarded-For のような詐称できるヘッダは使わない。信頼できるプロキシ配下では接続元がプロキシのIPになり全員同じに見えるので、その構成では門として効かない。IPv4射影IPv6（`::ffff:127.0.0.1`）の表記ゆれでルールが当たらない版があったので、許可・拒否の両方を実機で1回ずつ試してから閉じる。",
+    "desc": "bearerAuth に加えて「そもそも届くIPを絞る」二重の門が要る管理用ルートは、`hono/ip-restriction` の `ipRestriction` を付ける。第1引数は環境ごとの getConnInfo（Deno は `@hono/deno`、Hono 4系は `hono/deno`）、第2引数に denyList / allowList を渡す。ルールは単一IP・CIDR（`192.168.2.0/24`）・`*`・関数が書ける。allowList が空なら denyList 以外は通る。"
+   },
+   {
+    "title": "Deno.serve を優雅に止める: shutdown と signal",
+    "tags": [
+     "deno",
+     "serve",
+     "shutdown",
+     "signal",
+     "graceful"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "const server = Deno.serve({ port: 8000 }, app.fetch);\n\nfor (const sig of [\"SIGINT\", \"SIGTERM\"]) {\n  Deno.addSignalListener(sig, async () => {\n    console.log(\"止めます:\", sig);\n    await server.shutdown(); // 処理中の応答を待つ\n    await server.finished;\n    Deno.exit(0);\n  });\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "SSE や WebSocket のような長く開く接続があると shutdown が長引くので、閉じる側の上限時間（数秒で強制終了）を別に用意する。Deno Deploy のような基盤側が止める環境ではこの配線は不要で、書き込みは「途中で切れても冪等」な形にしておくのが本筋。",
+    "desc": "自前サーバーを再起動・デプロイで止めるとき、処理中のリクエストを切らない止め方。`Deno.serve` の戻り値 HttpServer の `shutdown()` は新規接続を止めて処理中を終わらせてから解決する。SIGINT / SIGTERM に結び、終わったら後片付け（KVを閉じる等）をする。コードから止めたい場合は options の `signal` に AbortSignal を渡す手もある。"
    }
   ]
  }
