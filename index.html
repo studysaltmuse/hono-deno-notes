@@ -979,6 +979,58 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "SSE や WebSocket のような長く開く接続があると shutdown が長引くので、閉じる側の上限時間（数秒で強制終了）を別に用意する。Deno Deploy のような基盤側が止める環境ではこの配線は不要で、書き込みは「途中で切れても冪等」な形にしておくのが本筋。",
     "desc": "自前サーバーを再起動・デプロイで止めるとき、処理中のリクエストを切らない止め方。`Deno.serve` の戻り値 HttpServer の `shutdown()` は新規接続を止めて処理中を終わらせてから解決する。SIGINT / SIGTERM に結び、終わったら後片付け（KVを閉じる等）をする。コードから止めたい場合は options の `signal` に AbortSignal を渡す手もある。"
+   },
+   {
+    "title": "createFactory で Env の型を1か所に置く: defineMiddleware",
+    "tags": [
+     "hono",
+     "factory",
+     "defineMiddleware",
+     "typescript",
+     "variables"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "// factory.ts\nimport { createFactory } from \"hono/factory\";\n\ntype Env = { Variables: { userId: string } };\nexport const factory = createFactory<Env>();\n\n// auth.ts\nexport const requireUser = factory.defineMiddleware(async (c, next) => {\n  const userId = c.req.header(\"x-user-id\");\n  if (!userId) return c.json({ error: \"認証が必要です\" }, 401);\n  c.set(\"userId\", userId); // string 型として検査される\n  await next();\n});\n\n// main.ts\nconst app = factory.createApp();\napp.use(\"/api/*\", requireUser);\napp.get(\"/api/me\", (c) => c.json({ userId: c.get(\"userId\") }));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "旧名 `createMiddleware`（`hono/factory`）は非推奨になり `defineMiddleware` に改名された。古い記事のコードを写すときは、使っている Hono の版にどちらがあるか確認してから置き換える。型が効くのは宣言までで、ヘッダやトークンの実在確認はミドルウェア本体の仕事。",
+    "desc": "ミドルウェアを別ファイルに分けると `c.set` / `c.get` の型が切れやすい。`hono/factory` の `createFactory<Env>()` を1つ作って共有すると、`factory.createApp()` と `factory.defineMiddleware()` の両方に同じ Env（Variables / Bindings）が効き、Env の宣言が1か所で済む。単発のミドルウェアだけなら `hono/handler` の `defineMiddleware<Env>()` でもよい。"
+   },
+   {
+    "title": "some / every / except で門の条件を組み立てる",
+    "tags": [
+     "hono",
+     "combine",
+     "some",
+     "every",
+     "except",
+     "middleware"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { every, except, some } from \"hono/combine\";\nimport { bearerAuth } from \"hono/bearer-auth\";\n\n// 公開パス以外はトークン必須\napp.use(\"/api/*\", except(\"/api/public/*\", bearerAuth({ token })));\n\n// トークンが通れば回数制限なし、通らなければ回数制限つきで公開\napp.use(\"/feed/*\", some(bearerAuth({ token }), rateLimit({ limit: 100 })));\n\n// 両方必須は every（順に登録するのと同じだが、部品として渡せる）\nconst adminGate = every(ipGate, bearerAuth({ token }));\napp.use(\"/api/admin/*\", adminGate);",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`some` は「どちらか通ればよい」ではなく「最初に成功したら残りを実行しない」。上の2つ目のように、認証に失敗した側が回数制限だけで通ってしまう組み合わせは意図したときだけ使う。管理用APIの二重の門に `some` を使うと片方だけで入れるようになるので、必須条件は `every` にする。",
+    "desc": "「公開パス以外は認証」「トークンがあれば回数制限を免除」のような条件つきの門は、`hono/combine` の3関数で1つのミドルウェアに組み立てる。`every` は全部通す（1つ失敗したら止まる）、`some` は最初に成功した時点で残りを飛ばす、`except` は条件（パス文字列・配列・関数）に当たるときだけ中身を飛ばす。"
+   },
+   {
+    "title": "重い集計は Deno Worker へ逃がす: postMessage と相関ID",
+    "tags": [
+     "deno",
+     "worker",
+     "postMessage",
+     "cpu",
+     "thread"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "// aggregate-worker.ts\nself.onmessage = (e: MessageEvent<{ id: number; rows: number[] }>) => {\n  const { id, rows } = e.data;\n  let total = 0;\n  for (const n of rows) total += n; // 重い計算はここ\n  self.postMessage({ id, total });\n};\n\n// main.ts\nconst worker = new Worker(new URL(\"./aggregate-worker.ts\", import.meta.url).href, {\n  type: \"module\",\n});\nlet seq = 0;\nconst waiting = new Map<number, (total: number) => void>();\nworker.onmessage = (e: MessageEvent<{ id: number; total: number }>) => {\n  waiting.get(e.data.id)?.(e.data.total);\n  waiting.delete(e.data.id);\n};\nexport function aggregate(rows: number[]): Promise<number> {\n  const id = ++seq;\n  return new Promise((resolve) => {\n    waiting.set(id, resolve);\n    worker.postMessage({ id, rows });\n  });\n}",
+    "preview": "",
+    "preview_height": 180,
+    "note": "メッセージは構造化複製で渡るので関数やクラスインスタンスは送れない（大きな ArrayBuffer は transfer で移す）。Worker は既定で親の権限を引き継ぐので、信頼できない入力を扱うなら `deno: { permissions: { ... } }` で絞る。起動コストがあるのでリクエストごとに作らず常駐させ、応答が返らない場合のタイムアウトと `worker.onerror` の後始末も用意する。",
+    "desc": "画像処理や大きな集計のような CPU を食う処理をハンドラの中で回すと、その間ほかのリクエストが止まる。Deno の Worker（module 型のみ対応）に逃がし、メイン側は Promise で待つ。複数リクエストが同じ Worker を共有するなら、相関IDで応答を対応付ける。"
    }
   ]
  }
