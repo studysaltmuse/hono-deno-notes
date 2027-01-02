@@ -362,6 +362,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "権限は最小限に（--allow-net だけ、ファイルを読むなら --allow-read=./public のように範囲を絞る）。-A（全許可）は試作時だけ。",
     "desc": "静的ページで足りなくなったら（保存・共有・APIが要る）Hono × Deno が工房の第一候補。app.fetch を Deno.serve に渡すだけで、Node のようなアダプタは要らない。deno.json の imports に hono を登録しておく。"
+   },
+   {
+    "title": "app.route で資源ごとに分け、basePath で全体に前置きする",
+    "tags": [
+     "hono",
+     "route",
+     "basePath",
+     "grouping",
+     "sub-app"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { Hono } from \"hono\";\n\n// books.ts（資源ごとの子アプリ）\nexport const books = new Hono()\n  .get(\"/\", (c) => c.json({ books: [] }))          // GET /api/books\n  .get(\"/:id\", (c) => c.json({ id: c.req.param(\"id\") })); // GET /api/books/:id\n\n// main.ts（books を import して取り付ける）\nconst app = new Hono().basePath(\"/api\");\napp.route(\"/books\", books);\nexport default app;",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`route()` は呼んだ時点の子アプリのルートを取り込むので、子のルートを全部登録してから取り付ける（後から子へ足しても親には届かない）。子アプリの `onError` はそのルートに効くが、`notFound` は最上位アプリのものだけが呼ばれる。親で先に登録したミドルウェア（認証など）は取り付けた子にもかかる。",
+    "desc": "APIが育ったら、ハンドラを別ファイルの関数へ切り出すより、資源ごとに小さな `Hono` インスタンスを作って `app.route(\"/books\", books)` で取り付ける。子アプリ側のパスは `/` や `/:id` のように相対で書き、前置きは親が決めるので、同じ部品を別の場所にも置ける。全体を `/api` の下に置きたいときは `new Hono().basePath(\"/api\")` で始める（返ってきたインスタンスが本体で、そこへ登録したルートと取り付けた子アプリ全部に前置きが付く）。"
    }
   ]
  },
@@ -547,6 +564,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "リダイレクトは GET / HEAD だけ。POST の末尾スラッシュ違いは寄らないので、APIのURLはフロント側で正規形に固定する。`appendTrailingSlash` には拡張子つきファイル（.png 等）を除く `skip: (path) => /\\.\\w+$/.test(path)` が用意されている。",
     "desc": "`/posts` と `/posts/` の両方が開けると、共有リンクもキャッシュも評価の集計も二重になる。`hono/trailing-slash` の `trimTrailingSlash`（逆向きは `appendTrailingSlash`）を置くと、GET / HEAD で末尾スラッシュ違いのURLへ301で寄せてくれる。既定では応答が404のときだけリダイレクトするので、両方のルートが実在すると寄らない。最初から正規形へ寄せたいときは `alwaysRedirect: true` でハンドラ実行前に判定させる（ワイルドカード `*` のルートがある場合もこちらが必要）。"
+   },
+   {
+    "title": "例外は HTTPException で投げ、形は onError と notFound で1つに決める",
+    "tags": [
+     "hono",
+     "HTTPException",
+     "onError",
+     "notFound",
+     "error"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { Hono } from \"hono\";\nimport { HTTPException } from \"hono/http-exception\";\n\nconst app = new Hono();\napp.get(\"/books/:id\", (c) => {\n  const book = findBook(c.req.param(\"id\"));\n  if (!book) throw new HTTPException(404, { message: \"その本はありません\" });\n  return c.json(book);\n});\napp.onError((err, c) => {\n  if (err instanceof HTTPException) {\n    return c.json({ error: err.message }, err.status);\n  }\n  console.error(err); // 詳細はログへだけ\n  return c.json({ error: \"サーバーエラー\" }, 500);\n});\napp.notFound((c) => c.json({ error: \"見つかりません\" }, 404));",
+    "preview": "",
+    "preview_height": 180,
+    "note": "`notFound` は最上位アプリに登録したものだけが呼ばれる（子アプリ側は無視される）。逆に `onError` はルート側（子アプリ側）が親より優先される。`HTTPException` に `res` で作り置きの Response を渡すこともできるが、`err.getResponse()` は Context を知らないので、先に `c.header()` で付けたヘッダは載らない。",
+    "desc": "「見つからない」「権限がない」のような想定内の失敗は、深い関数の中からでも `throw new HTTPException(404, { message: \"...\" })` で投げると、戻り値でエラーを引き回さずに済む。応答の形は最上位で一度だけ決める: `app.onError` が投げられた例外を受け、`HTTPException` ならその status と message を、そうでなければ詳細を伏せて500を返す。どのルートにも当たらない場合は例外にならないので、`app.notFound` で同じ形の404を返す（ハンドラの途中で「ここには無い」と分かったら `return c.notFound()` でも同じ応答になる）。"
    }
   ]
  },
@@ -716,6 +750,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "メソッド名はクライアントが書く値なので、必要なパスだけに付ける。認証・CSRF対策（csrf ミドルウェアの項目）の代わりにはならない。fetch で直接 DELETE を送れる画面では、素直にそのメソッドで送るほうが単純。",
     "desc": "HTMLフォームは GET と POST しか送れないので、削除や更新を `app.delete()` / `app.put()` のルートで受けたいときは `hono/method-override` を使う。フォームの隠し欄 `_method`（既定名）に `DELETE` と書いて POST すると、そのメソッドのハンドラが実行される。ヘッダ名やクエリ名でも受け取れるが、読み取る場所は1つに絞る。"
+   },
+   {
+    "title": "別サーバーへ中継するなら proxy ヘルパー（fetch の素通しをしない）",
+    "tags": [
+     "hono",
+     "proxy",
+     "fetch",
+     "headers",
+     "reverse-proxy"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { Hono } from \"hono\";\nimport { proxy } from \"hono/proxy\";\n\nconst app = new Hono();\napp.get(\"/proxy/:path\", (c) => {\n  const path = c.req.param(\"path\");\n  if (!/^[a-z0-9/_-]+$/i.test(path)) return c.json({ error: \"不正なパス\" }, 400);\n  return proxy(`https://api.example.com/${path}`, {\n    headers: {\n      ...c.req.header(),\n      Authorization: undefined, // 自分の認証情報を先へ渡さない\n      \"X-Forwarded-Host\": c.req.header(\"host\"),\n    },\n  });\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "転送先URLに利用者入力をそのまま入れると、内部ネットワークへの踏み台（SSRF）になる。オリジンは固定し、パスは許可リストか正規表現で閉じる。応答側の Set-Cookie を落としたいときは `const res = await proxy(...); res.headers.delete(\"Set-Cookie\")` のように受けてから直す。`customFetch` で fetch 自体も差し替えられる。",
+    "desc": "フロントの都合で別オリジンのAPIを自分のサーバー経由で呼ぶ（CORS回避・鍵の秘匿）とき、受け取ったリクエストをそのまま `fetch` で転送すると、転送してはいけないヘッダ（Connection など hop-by-hop）まで送ってしまう。`hono/proxy` の `proxy()` は fetch のラッパーで、引数と戻り値は fetch と同じ形のまま、Accept-Encoding を実行環境が扱えるものへ差し替え、転送すべきでないヘッダを落としてくれる。認証ヘッダは明示的に外し、転送先は固定のオリジン＋検証済みパスに限る。"
    }
   ]
  },
