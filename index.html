@@ -652,6 +652,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "desc": "ハブやループが定期的に読む集計GET（評価サマリー等）は、変わっていないときに本文を送り直す必要がない。`hono/etag` を付けると応答に ETag が付き、次回ブラウザや fetch が If-None-Match を送ると、一致すれば本文なしの304が返る。Cache-Control と併せると「短時間は再利用、過ぎたら問い合わせ」になる。"
    },
    {
+    "title": "languageDetector で表示言語を決める（クエリ・クッキー・Accept-Language）",
+    "tags": [
+     "hono",
+     "language",
+     "i18n",
+     "middleware",
+     "accept-language"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { languageDetector } from \"hono/language\";\n\napp.use(languageDetector({\n  supportedLanguages: [\"ja\", \"en\"],\n  fallbackLanguage: \"ja\",   // supportedLanguages に含まれていないと起動時に例外\n}));\n\napp.get(\"/\", (c) => {\n  const lang = c.get(\"language\");\n  c.header(\"Content-Language\", lang);\n  c.header(\"Vary\", \"Accept-Language, Cookie\");\n  return c.html(`<!doctype html><html lang=\"${lang}\">...<\/html>`);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "クエリが最優先なので、共有リンクの ?lang=en が相手のクッキー設定より勝つ。言語をURLパス（/en/...）で分けたい場合は order に \"path\" を足して lookupFromPathIndex で位置を指定する。キャッシュする応答では Vary を付けないと、別言語のページがそのまま返る事故になる。html の lang 属性と Content-Language は判定結果と必ず一致させる。",
+    "desc": "多言語ページで言語の決め方を自前で書くと、優先順位と不正値の扱いで必ず漏れる。`hono/language` の languageDetector は既定でクエリ（?lang=）→クッキー（language）→Accept-Language ヘッダの順に探し、対応言語にない値は捨てて fallbackLanguage に寄せる。ja-JP のような地域つきは ja へ段階的に切り詰めて照合する。結果は `c.get(\"language\")` で読む。"
+   },
+   {
     "title": "WebSocket: upgradeWebSocket でリアルタイム連携",
     "tags": [
      "hono",
@@ -684,6 +701,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "desc": "「更新があったら画面に知らせる」だけなら WebSocket より Server-Sent Events が軽い。`hono/streaming` の streamSSE が text/event-stream のヘッダを付け、フロントは標準の EventSource で受ける（切断時は自動で再接続する）。"
    },
    {
+    "title": "streamText で大きな書き出しを少しずつ流す（NDJSON・ログ）",
+    "tags": [
+     "hono",
+     "streaming",
+     "streamText",
+     "export",
+     "ndjson"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { streamText } from \"hono/streaming\";\n\napp.get(\"/api/export.ndjson\", (c) => {\n  c.header(\"Content-Disposition\", 'attachment; filename=\"export.ndjson\"');\n  return streamText(c, async (stream) => {\n    for await (const row of listRows()) {   // DBやKVを少しずつ読む\n      if (stream.aborted) break;            // 切断されたら生成も止める\n      await stream.writeln(JSON.stringify(row));\n    }\n  }, async (err, stream) => {\n    console.error(\"export failed\", err);\n    await stream.writeln(JSON.stringify({ error: \"書き出しに失敗しました\" }));\n  });\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "最初の1行を書いた後はステータスを変えられない（例外は app.onError に届かない）ので、権限や入力の確認は streamText の前に済ませ、途中の失敗は第3引数のエラーハンドラで末尾に書く。Content-Type は text/plain 固定なので、text/csv など別の型が要るなら stream() で自分でヘッダを付ける。",
+    "desc": "全件を文字列に組み立ててから返すと、件数が増えたときにメモリと待ち時間が膨らむ。`hono/streaming` の streamText は text/plain・chunked・nosniff のヘッダを付けて即座に応答を始め、コールバックで1行ずつ書ける。集計の書き出しは1行1JSONの NDJSON にすると、受ける側も行ごとに処理できて途中まででも読める。"
+   },
+   {
     "title": "RPC: hc クライアントでAPIの型をフロントと共有する",
     "tags": [
      "hono",
@@ -700,6 +734,23 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "ルートを別々の文で足すと型に積み上がらないので、チェーンして1つの変数に受ける。動的セグメントは `client.posts[\":id\"].$get({ param: { id: \"42\" } })` の形。応答は fetch の Response 互換なので、HTTPエラーで例外にはならず res.ok / status の確認は自分で書く。app.onError や全体ミドルウェアのエラー応答は型に含まれない（必要なら ApplyGlobalResponse で足す）。型が効く前提として client / server 両方の tsconfig で strict を有効にする。",
     "desc": "フロントとバックエンドを同じ TypeScript で書くなら、Hono の RPC で API の仕様を型のまま共有できる。サーバー側はルート定義をチェーンして変数に入れ、その `typeof` を AppType として export する。フロントは `hono/client` の `hc<AppType>(url)` でクライアントを作り、`client.posts.$post({ json: {...} })` のように呼ぶ。validator で決めた入力の型と、`c.json()` の出力の型（ステータスコード明示で分岐も）が補完・検査される。コード生成は要らない。"
+   },
+   {
+    "title": "jsxRenderer で共通レイアウトを1か所に置く（サーバー側JSX）",
+    "tags": [
+     "hono",
+     "jsx",
+     "jsx-renderer",
+     "ssr",
+     "layout"
+    ],
+    "level": "応用",
+    "lang": "tsx",
+    "code": "// deno.json: { \"compilerOptions\": { \"jsx\": \"react-jsx\", \"jsxImportSource\": \"hono/jsx\" } }\nimport { Hono } from \"hono\";\nimport { jsxRenderer } from \"hono/jsx-renderer\";\n\nconst app = new Hono();\napp.use(jsxRenderer(({ children }) => (\n  <html lang=\"ja\">\n    <head><meta charset=\"utf-8\" /><title>工房の管理画面<\/title><\/head>\n    <body><header>工房<\/header><main>{children}<\/main><\/body>\n  <\/html>\n)));\napp.get(\"/items\", async (c) => {\n  const items = await listItems();\n  return c.render(<ul>{items.map((i) => <li>{i.name}<\/li>)}<\/ul>);\n});",
+    "preview": "",
+    "preview_height": 180,
+    "note": "React ではないのでサーバー側に状態やイベントハンドラはない（描くのは1回だけ）。属性は className ではなく class。コンポーネントから Context が要る場合は useRequestContext() が使えるが、Deno の precompile JSX では使えないため react-jsx にする。生HTMLを差し込む dangerouslySetInnerHTML は、自分の生成した文字列以外に使わない。",
+    "desc": "管理画面や一覧ページをサーバーで描くとき、html ヘルパーの文字列連結は部品が増えると読みにくくなる。`hono/jsx-renderer` の jsxRenderer で外枠（html・head・ヘッダ）を1回定義し、ハンドラは `c.render(<h1>...<\/h1>)` で中身だけ返す。値は自動エスケープされ、非同期コンポーネントも書ける。Deno では deno.json の compilerOptions に jsx: \"react-jsx\" と jsxImportSource: \"hono/jsx\" を置く。"
    },
    {
     "title": "parseBody でフォームとファイルを受け取る",
