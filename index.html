@@ -531,6 +531,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "`decode(token)` は署名を確かめず中身を読むだけなので、認証の判断に使ってはいけない（中身は誰でも読めるし、書き換えたものも読める）。exp は秒単位のUNIX時刻で、入れ忘れると期限なしトークンになる。verify の alg は必須で、発行側と揃える。トークンは発行後に取り消せないので、寿命は短くし、即時失効が要る場面では署名付きクッキー＋KVのセッション方式を選ぶ。",
     "desc": "「誰が・いつまで」をサーバー側に保存せずトークン自体に持たせたいときは `hono/jwt`。`sign(payload, secret)` で署名して発行し、受け取った側は `verify(token, secret, \"HS256\")` で署名と時刻の主張（exp・nbf・iat）を確かめる。秘密鍵は環境変数から読み、未設定なら起動時に落とす。"
+   },
+   {
+    "title": "末尾スラッシュは trimTrailingSlash で1つのURLに寄せる",
+    "tags": [
+     "hono",
+     "trailing-slash",
+     "redirect",
+     "routing"
+    ],
+    "level": "基本",
+    "lang": "ts",
+    "code": "import { Hono } from \"hono\";\nimport { trimTrailingSlash } from \"hono/trailing-slash\";\n\nconst app = new Hono({ strict: true }); // /posts と /posts/ を区別する\napp.use(trimTrailingSlash({ alwaysRedirect: true }));\napp.get(\"/posts\", (c) => c.json({ posts: [] }));\n// GET /posts/ -> 301 /posts",
+    "preview": "",
+    "preview_height": 180,
+    "note": "リダイレクトは GET / HEAD だけ。POST の末尾スラッシュ違いは寄らないので、APIのURLはフロント側で正規形に固定する。`appendTrailingSlash` には拡張子つきファイル（.png 等）を除く `skip: (path) => /\\.\\w+$/.test(path)` が用意されている。",
+    "desc": "`/posts` と `/posts/` の両方が開けると、共有リンクもキャッシュも評価の集計も二重になる。`hono/trailing-slash` の `trimTrailingSlash`（逆向きは `appendTrailingSlash`）を置くと、GET / HEAD で末尾スラッシュ違いのURLへ301で寄せてくれる。既定では応答が404のときだけリダイレクトするので、両方のルートが実在すると寄らない。最初から正規形へ寄せたいときは `alwaysRedirect: true` でハンドラ実行前に判定させる（ワイルドカード `*` のルートがある場合もこちらが必要）。"
    }
   ]
  },
@@ -684,6 +700,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "`raw()` はエスケープを外してそのまま出す口で、自分で用意した固定のHTML断片にだけ使う。利用者の入力や外部から来た文字列を raw に渡すと、自動エスケープの意味が消える。属性値の中に差し込む場合もエスケープは効くが、href に利用者入力を入れるような「URLとして安全か」は別問題なので、スキームの許可リストで確かめる。",
     "desc": "サーバーでHTMLを組み立てるとき、文字列連結で利用者の入力を差し込むとXSSの穴になる。`hono/html` の `html` タグ付きテンプレートは、差し込んだ値を自動でエスケープする。部品として切り出して入れ子にもできる。"
+   },
+   {
+    "title": "HTMLフォームから DELETE を送る: methodOverride",
+    "tags": [
+     "hono",
+     "method-override",
+     "form",
+     "rest"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "import { Hono } from \"hono\";\nimport { methodOverride } from \"hono/method-override\";\n\nconst app = new Hono();\napp.use(\"/posts/:id\", methodOverride({ app })); // app 自身を渡すのが必須\napp.delete(\"/posts/:id\", (c) => c.json({ deleted: c.req.param(\"id\") }));\n// フォーム側: <form method=\"post\" action=\"/posts/42\">\n//   <input type=\"hidden\" name=\"_method\" value=\"DELETE\"> ... <\/form>",
+    "preview": "",
+    "preview_height": 180,
+    "note": "メソッド名はクライアントが書く値なので、必要なパスだけに付ける。認証・CSRF対策（csrf ミドルウェアの項目）の代わりにはならない。fetch で直接 DELETE を送れる画面では、素直にそのメソッドで送るほうが単純。",
+    "desc": "HTMLフォームは GET と POST しか送れないので、削除や更新を `app.delete()` / `app.put()` のルートで受けたいときは `hono/method-override` を使う。フォームの隠し欄 `_method`（既定名）に `DELETE` と書いて POST すると、そのメソッドのハンドラが実行される。ヘッダ名やクエリ名でも受け取れるが、読み取る場所は1つに絞る。"
    }
   ]
  },
@@ -1031,6 +1063,22 @@ const CATEGORIES = /*__TECHNIQUES_DATA__*/[
     "preview_height": 180,
     "note": "メッセージは構造化複製で渡るので関数やクラスインスタンスは送れない（大きな ArrayBuffer は transfer で移す）。Worker は既定で親の権限を引き継ぐので、信頼できない入力を扱うなら `deno: { permissions: { ... } }` で絞る。起動コストがあるのでリクエストごとに作らず常駐させ、応答が返らない場合のタイムアウトと `worker.onerror` の後始末も用意する。",
     "desc": "画像処理や大きな集計のような CPU を食う処理をハンドラの中で回すと、その間ほかのリクエストが止まる。Deno の Worker（module 型のみ対応）に逃がし、メイン側は Promise で待つ。複数リクエストが同じ Worker を共有するなら、相関IDで応答を対応付ける。"
+   },
+   {
+    "title": "起動時に権限を確かめる: Deno.permissions.query と revoke",
+    "tags": [
+     "deno",
+     "permissions",
+     "security",
+     "startup"
+    ],
+    "level": "応用",
+    "lang": "ts",
+    "code": "const need: Deno.PermissionDescriptor[] = [\n  { name: \"net\", host: \"0.0.0.0:8000\" },\n  { name: \"env\", variable: \"ADMIN_TOKEN\" },\n  { name: \"read\", path: \"./public\" },\n];\nfor (const desc of need) {\n  const status = await Deno.permissions.query(desc);\n  if (status.state !== \"granted\") {\n    console.error(`権限が足りません: ${JSON.stringify(desc)}（--allow-* で範囲を絞って渡す）`);\n    Deno.exit(1);\n  }\n}\n// 起動時だけ読む設定を読み終えたら、読み取り権限を手放す\nconst config = JSON.parse(await Deno.readTextFile(\"./config.json\"));\nawait Deno.permissions.revoke({ name: \"read\", path: \"./config.json\" });",
+    "preview": "",
+    "preview_height": 180,
+    "note": "サーバーで `request()`（プロンプトで聞く）は使わない。対話端末がない環境では止まるか失敗するので、権限は起動フラグで明示し、足りなければ起動時に落とす（fail closed）。同期版 `querySync` / `revokeSync` もある。",
+    "desc": "権限不足で最初のリクエスト時に落ちるより、起動時に確かめて「どのフラグが足りないか」を言って止めるほうが運用しやすい。`Deno.permissions.query({ name: \"net\", host: \"...\" })` はプロンプトを出さずに状態（`granted` / `prompt` / `denied`）を返す。逆に、設定ファイルを読んだ後など「もう要らない権限」は `revoke` で手放して、以降のコード（依存ライブラリ含む）が触れないようにできる。"
    }
   ]
  }
